@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>在线条带化阵列 · 重排监控</title>
+<style>
+  :root {
+    --bg: #0f1420; --panel: #181f2e; --panel2: #1f293d; --line: #2b3852;
+    --txt: #dbe4f3; --dim: #8393ad; --accent: #4f9cff; --ok: #35c98f;
+    --warn: #f5b942; --bad: #ff6b6b; --purple: #b18cff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--txt);
+    font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  header { padding: 18px 24px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline; gap: 16px; }
+  header h1 { font-size: 18px; margin: 0; }
+  header .sub { color: var(--dim); font-size: 12px; }
+  main { padding: 20px 24px; display: grid; gap: 16px; grid-template-columns: repeat(12, 1fr); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .card h2 { font-size: 13px; margin: 0 0 12px; color: var(--dim); font-weight: 600; letter-spacing: .5px; text-transform: uppercase; }
+  .span4 { grid-column: span 4; } .span6 { grid-column: span 6; } .span8 { grid-column: span 8; } .span12 { grid-column: span 12; }
+  .kv { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; font-size: 13px; }
+  .kv .k { color: var(--dim); } .kv .v { font-variant-numeric: tabular-nums; }
+  .disk-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+  .disk { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  .disk .name { font-weight: 600; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+  .bar { height: 8px; background: #0c111c; border-radius: 4px; overflow: hidden; margin: 6px 0; }
+  .bar > i { display: block; height: 100%; background: var(--accent); transition: width .4s; }
+  .bar.warn > i { background: var(--warn); } .bar.bad > i { background: var(--bad); }
+  .tag { font-size: 11px; padding: 2px 7px; border-radius: 10px; border: 1px solid var(--line); color: var(--dim); }
+  .tag.dead { color: #fff; background: var(--bad); border-color: var(--bad); }
+  .tag.old { color: var(--warn); border-color: var(--warn); }
+  .tag.new { color: var(--ok); border-color: var(--ok); }
+  .tag.both { color: var(--purple); border-color: var(--purple); }
+  .progress-wrap { background: #0c111c; border-radius: 6px; height: 26px; position: relative; overflow: hidden; border: 1px solid var(--line); }
+  .progress-fill { position: absolute; inset: 0 auto 0 0; background: linear-gradient(90deg, #2b6cb0, #4f9cff); width: 0; transition: width .4s; }
+  .progress-txt { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .dual { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+  .coverage { font-size: 12px; }
+  .coverage .lbl { color: var(--dim); margin-bottom: 4px; display: flex; justify-content: space-between; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  th { color: var(--dim); font-weight: 600; }
+  .moves { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; max-height: 240px; overflow: auto; }
+  .move-cell { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 11px; }
+  .move-cell b { display: block; font-size: 13px; }
+  .moves-summary { margin-bottom: 10px; font-size: 12px; color: var(--dim); }
+  .moves-summary b { color: var(--ok); }
+  .pulse { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+  .pulse.on { background: var(--warn); animation: pulse 1s infinite; }
+  .pulse.off { background: var(--ok); }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
+  .err { color: var(--bad); font-size: 12px; }
+  .muted { color: var(--dim); }
+  .forms { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  input, button { background: var(--panel2); border: 1px solid var(--line); color: var(--txt); border-radius: 6px; padding: 7px 10px; font-size: 12px; }
+  button { cursor: pointer; } button:hover { border-color: var(--accent); }
+  #toast { position: fixed; right: 20px; bottom: 20px; max-width: 420px; }
+  #toast .t { background: var(--panel2); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 10px 14px; margin-top: 8px; font-size: 12px; }
+  #toast .t.bad { border-left-color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>在线条带化阵列(单校验)</h1>
+  <span class="sub">本地文件模拟磁盘 · 重排/扩容/缩容/改块大小实时监控</span>
+  <span style="flex:1"></span>
+  <span class="sub"><span id="pulse" class="pulse off"></span><span id="poll-state">轮询中</span></span>
+</header>
+
+<main>
+  <section class="card span8">
+    <h2>磁盘容量与占用</h2>
+    <div id="disks" class="disk-grid"></div>
+  </section>
+
+  <section class="card span4">
+    <h2>阵列信息</h2>
+    <div id="meta" class="kv"></div>
+  </section>
+
+  <section class="card span12">
+    <h2><span id="rb-pulse" class="pulse off"></span>重排进度(新布局覆盖位置)</h2>
+    <div class="progress-wrap"><div id="rb-fill" class="progress-fill"></div>
+      <div id="rb-txt" class="progress-txt">空闲</div></div>
+    <div class="dual">
+      <div class="coverage">
+        <div class="lbl"><span>旧布局仍覆盖</span><span id="old-cov">—</span></div>
+        <div class="bar"><i id="old-bar" style="background:var(--warn);width:0"></i></div>
+      </div>
+      <div class="coverage">
+        <div class="lbl"><span>新布局已覆盖</span><span id="new-cov">—</span></div>
+        <div class="bar"><i id="new-bar" style="background:var(--ok);width:0"></i></div>
+      </div>
+    </div>
+    <div id="rb-kv" class="kv" style="margin-top:14px"></div>
+  </section>
+
+  <section class="card span6">
+    <h2>前台读写延迟(最近 2000 次采样)</h2>
+    <table>
+      <thead><tr><th>操作</th><th>次数</th><th>P50</th><th>P95</th><th>P99</th></tr></thead>
+      <tbody id="lat-body"></tbody>
+    </table>
+  </section>
+
+  <section class="card span6">
+    <h2>重排速度与预计剩余时间</h2>
+    <div id="speed-kv" class="kv"></div>
+  </section>
+
+  <section class="card span12">
+    <h2>每个逻辑位置的搬运次数(一次重排中任意位置只允许 1 次)</h2>
+    <div id="moves-summary" class="moves-summary"></div>
+    <div id="moves" class="moves"></div>
+  </section>
+
+  <section class="card span12">
+    <h2>操作(验收/演示用)</h2>
+    <div class="forms">
+      <input id="rb-disks" placeholder="目标盘 ID,逗号分隔,如 0,1,2,3,4" style="width:260px">
+      <input id="rb-chunk" placeholder="新块大小(字节),留空=不变" style="width:200px">
+      <button onclick="rebalance()">发起重排(加盘/减盘/改块大小)</button>
+      <input id="disk-id" placeholder="盘 ID" style="width:90px">
+      <button onclick="killDisk()">模拟坏盘</button>
+      <button onclick="reviveDisk()">恢复该盘并巡检</button>
+      <button onclick="corrupt()">随机注入帧损坏</button>
+      <button onclick="scrub()">全阵列巡检</button>
+    </div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmtBytes = n => {
+  if (n == null) return '—';
+  const u = ['B','KiB','MiB','GiB','TiB']; let i = 0;
+  while (n >= 1024 && i < u.length-1) { n /= 1024; i++; }
+  return n.toFixed(n < 10 && i > 0 ? 2 : 1) + ' ' + u[i];
+};
+const fmtSecs = s => {
+  if (!s || s <= 0) return '—';
+  if (s < 60) return s.toFixed(1) + ' 秒';
+  const h = Math.floor(s/3600), m = Math.floor(s%3600/60), ss = Math.floor(s%60);
+  return (h ? h+'时' : '') + (m ? m+'分' : '') + ss + '秒';
+};
+const pct = x => (x*100).toFixed(2) + '%';
+let lastMoves = {};
+
+function toast(msg, bad) {
+  const el = document.createElement('div');
+  el.className = 't' + (bad ? ' bad' : '');
+  el.textContent = msg;
+  $('toast').appendChild(el);
+  setTimeout(() => el.remove(), 5000);
+}
+
+async function post(url, body) {
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body || {})});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+
+async function refresh() {
+  try {
+    const [s, m] = await Promise.all([
+      fetch('/api/status').then(r => r.json()),
+      fetch('/api/moves').then(r => r.json())
+    ]);
+    render(s, m);
+    $('poll-state').textContent = '轮询中 · ' + new Date().toLocaleTimeString();
+    $('pulse').className = 'pulse off';
+  } catch (e) {
+    $('poll-state').textContent = '服务不可达: ' + e.message;
+    $('pulse').className = 'pulse on';
+  }
+}
+
+function render(s, m) {
+  // 磁盘卡片
+  $('disks').innerHTML = s.disks.map(d => {
+    const cls = d.usage_ratio > 0.9 ? 'bad' : d.usage_ratio > 0.7 ? 'warn' : '';
+    let tags = '';
+    if (d.dead) tags += '<span class="tag dead">故障</span> ';
+    if (s.rebalance.active) {
+      if (d.in_old_layout && d.in_new_layout) tags += '<span class="tag both">新旧都在</span>';
+      else if (d.in_new_layout) tags += '<span class="tag new">仅新布局</span>';
+      else if (d.in_old_layout) tags += '<span class="tag old">仅旧布局(待减)</span>';
+    }
+    return `<div class="disk">
+      <div class="name"><span>disk-${d.id}</span>${tags}</div>
+      <div class="bar ${cls}"><i style="width:${(d.usage_ratio*100).toFixed(2)}%"></i></div>
+      <div class="muted" style="font-size:11px">${fmtBytes(d.used)} / ${fmtBytes(d.capacity)} (${pct(d.usage_ratio)})</div>
+    </div>`;
+  }).join('');
+
+  // 阵列信息
+  const L = s.layout;
+  $('meta').innerHTML = `
+    <span class="k">卷容量</span><span class="v">${fmtBytes(s.volume_size)}</span>
+    <span class="k">当前布局代数</span><span class="v">gen ${L.gen}</span>
+    <span class="k">盘数(含校验)</span><span class="v">${L.n}</span>
+    <span class="k">条带块大小</span><span class="v">${fmtBytes(L.chunk_size)}</span>
+    <span class="k">数据块/条带</span><span class="v">${L.n-1}</span>
+    <span class="k">备份区占用</span><span class="v">${fmtBytes(s.backup_used_bytes)}</span>
+    <span class="k">观测到的最大搬运次数</span><span class="v" style="color:${s.max_move_count_seen>1?'var(--bad)':'var(--ok)'}">${s.max_move_count_seen}</span>`;
+
+  // 重排
+  const rb = s.rebalance;
+  $('rb-pulse').className = 'pulse ' + (rb.active ? 'on' : 'off');
+  if (rb.active) {
+    $('rb-fill').style.width = (rb.progress*100).toFixed(2) + '%';
+    $('rb-txt').textContent = `条带 ${rb.committed_stripes} / ${rb.total_stripes} · ${pct(rb.progress)}`;
+    $('old-cov').textContent = fmtBytes(rb.old_covered_bytes);
+    $('new-cov').textContent = fmtBytes(rb.new_covered_bytes);
+    const total = rb.old_covered_bytes + rb.new_covered_bytes;
+    $('old-bar').style.width = total ? (rb.old_covered_bytes/total*100)+'%' : '0';
+    $('new-bar').style.width = total ? (rb.new_covered_bytes/total*100)+'%' : '0';
+    $('rb-kv').innerHTML = `
+      <span class="k">旧布局</span><span class="v">gen ${rb.old_layout.gen} · ${rb.old_layout.n} 盘 · 块 ${fmtBytes(rb.old_layout.chunk_size)}</span>
+      <span class="k">新布局</span><span class="v">gen ${rb.new_layout.gen} · ${rb.new_layout.n} 盘 · 块 ${fmtBytes(rb.new_layout.chunk_size)}</span>
+      <span class="k">断电恢复</span><span class="v">${rb.resumed ? '是,从未完成条带续跑(中断阶段: '+(rb.recovered_phase||'unknown')+')' : '否'}</span>
+      <span class="k">已搬帧数对应数据量</span><span class="v">${fmtBytes(rb.bytes_moved)}</span>
+      <span class="k">已耗时</span><span class="v">${fmtSecs(rb.elapsed_seconds)}</span>`;
+    $('speed-kv').innerHTML = `
+      <span class="k">瞬时平滑速度</span><span class="v">${fmtBytes(rb.speed_bps)}/s</span>
+      <span class="k">预计剩余时间(ETA)</span><span class="v">${fmtSecs(rb.eta_seconds)}</span>`;
+  } else {
+    $('rb-fill').style.width = '100%';
+    $('rb-txt').textContent = '无重排任务';
+    $('old-cov').textContent = '—'; $('new-cov').textContent = '—';
+    $('old-bar').style.width = '0'; $('new-bar').style.width = '100%';
+    $('rb-kv').innerHTML = '<span class="k">状态</span><span class="v">稳态运行,所有数据按当前布局编址</span>';
+    $('speed-kv').innerHTML = '<span class="k">状态</span><span class="v muted">空闲</span>';
+  }
+
+  // 延迟
+  const lat = s.latency;
+  $('lat-body').innerHTML = `
+    <tr><td>读</td><td>${lat.read_count}</td><td>${lat.read_p50_ms.toFixed(3)} ms</td><td>${lat.read_p95_ms.toFixed(3)} ms</td><td>${lat.read_p99_ms.toFixed(3)} ms</td></tr>
+    <tr><td>写</td><td>${lat.write_count}</td><td>${lat.write_p50_ms.toFixed(3)} ms</td><td>${lat.write_p95_ms.toFixed(3)} ms</td><td>${lat.write_p99_ms.toFixed(3)} ms</td></tr>`;
+
+  // 搬运次数
+  const moves = m.moves || {};
+  const keys = Object.keys(moves);
+  let maxSeen = 0, totalMoved = 0;
+  keys.forEach(k => { maxSeen = Math.max(maxSeen, moves[k]); totalMoved += moves[k]; });
+  const bad = maxSeen > 1;
+  $('moves-summary').innerHTML = `已搬运逻辑块 <b>${keys.length}</b> 个 · 累计搬运动作 ${totalMoved} 次 ·
+    单块最大次数 <b style="color:${bad?'var(--bad)':'var(--ok)'}">${maxSeen}</b>
+    ${bad ? ' · <span class="err">出现重复搬运,违反约束!</span>' : ' · 符合"每位置一次重排至多搬一次"'}`;
+  $('moves').innerHTML = keys.sort((a,b)=>a-b).map(k =>
+    `<div class="move-cell">逻辑块 #${k}<b style="color:${moves[k]>1?'var(--bad)':'var(--accent)'}">${moves[k]} 次</b></div>`
+  ).join('') || '<span class="muted">尚无搬运记录</span>';
+  lastMoves = moves;
+}
+
+async function rebalance() {
+  const disks = $('rb-disks').value.split(',').map(x => parseInt(x.trim(), 10)).filter(x => !isNaN(x));
+  const chunk = parseInt($('rb-chunk').value, 10);
+  try {
+    const j = await post('/api/rebalance', {disks, chunk_size: chunk || 0});
+    toast('重排已启动: ' + JSON.stringify(j.disks ? j : j.status));
+  } catch (e) { toast('重排失败: ' + e.message, true); }
+}
+async function killDisk() {
+  try { toast((await post('/api/disk/kill', {disk: +$('disk-id').value})).status); }
+  catch (e) { toast(e.message, true); }
+}
+async function reviveDisk() {
+  try { const r = await post('/api/disk/revive', {disk: +$('disk-id').value});
+    toast(`盘已恢复并巡检:校验 ${r.stripes_checked} 条带,修复 ${r.frames_repaired} 帧` +
+      (r.errors.length ? '; 错误: ' + r.errors.join('; ') : ''));
+  } catch (e) { toast(e.message, true); }
+}
+async function corrupt() {
+  try { toast('已注入损坏: ' + (await post('/api/fault/corrupt', {})).corrupted); }
+  catch (e) { toast(e.message, true); }
+}
+async function scrub() {
+  try { const r = await post('/api/scrub', {});
+    toast(`巡检完成:${r.stripes_checked} 条带,修复 ${r.frames_repaired} 帧` +
+      (r.errors.length ? '; 错误: ' + r.errors.join('; ') : ''));
+  } catch (e) { toast(e.message, true); }
+}
+
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

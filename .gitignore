@@ -16,3 +16,11 @@ node_modules/
 __pycache__/
 .venv/
 venv/
+
+# Go 构建产物与运行期数据
+/bin/
+/accept-data/
+/data/
+accept-report.json
+*.test
+*.out
